@@ -1,0 +1,3165 @@
+{
+  "id": "HarborlineRouter",
+  "name": "Harborline | WhatsApp Inbound to CRM",
+  "active": false,
+  "nodes": [
+    {
+      "id": "acb5b635-8521-37d9-2b8c-a3d63896bed0",
+      "name": "Check Subscription",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function verifyChallenge(input, configuredToken) {\n  const { timingSafeEqual } = require('crypto');\n  if (typeof configuredToken !== 'string' || !configuredToken) {\n    return { json: { status: 503, challenge: 'Unavailable' } };\n  }\n  const query = input.query ?? {};\n  const token = query['hub.verify_token'];\n  const challenge = query['hub.challenge'];\n  const expected = Buffer.from(configuredToken);\n  if (query['hub.mode'] !== 'subscribe' || typeof token !== 'string' ||\n      typeof challenge !== 'string' || !/^\\d{1,64}$/.test(challenge) ||\n      Buffer.byteLength(token) !== expected.length ||\n      !timingSafeEqual(Buffer.from(token), expected)) {\n    return { json: { status: 403, challenge: 'Forbidden' } };\n  }\n  return { json: { status: 200, challenge } };\n}).call(this, $json, $env.WHATSAPP_VERIFY_TOKEN);"
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "2c3aed8d-9c6a-fdcd-a187-8cb1c01f68bf",
+      "name": "WhatsApp Challenge",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "harborline-whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "position": [
+        240,
+        0
+      ],
+      "webhookId": "2c3aed8d-9c6a-fdcd-a187-8cb1c01f68bf"
+    },
+    {
+      "id": "cda8a699-ef61-5c9d-3735-47fe7c3a672c",
+      "name": "Return Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.challenge }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "704cc148-8aa4-21aa-2f81-95bca6ba805b",
+      "name": "Verify Raw Signature and Read Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (async function readWebhook(item, secret, phoneNumberId, emergencyPattern) {\n  const { createHmac, createHash, timingSafeEqual } = require('crypto');\n  const reject = (status) => ({ json: { status, messages: [] } });\n  const quarantine = (raw, status, invalidCount) => ({\n    intakeStatus: status, invalidCount,\n    batchKey: createHmac('sha256', secret).update('quarantine:').update(raw).digest('hex'),\n  });\n  if (!secret || !/^\\d{1,25}$/.test(phoneNumberId ?? '')) return reject(503);\n\n  const signatures = Object.entries(item.json.headers ?? {})\n    .filter(([name]) => name.toLowerCase() === 'x-hub-signature-256');\n  const signature = signatures.length === 1 ? signatures[0][1] : undefined;\n  if (typeof signature !== 'string' || !/^sha256=[0-9a-f]{64}$/i.test(signature)) {\n    return reject(401);\n  }\n\n  if (!item.binary?.data) return reject(400);\n  const raw = await this.helpers.getBinaryDataBuffer(0, 'data');\n  if (!raw?.length) return reject(400);\n  const expected = createHmac('sha256', secret).update(raw).digest();\n  if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return reject(401);\n  if (raw.length > 3 * 1024 * 1024) {\n    return { json: { status: 413, messages: [quarantine(raw, 413, null)] } };\n  }\n\n  let payload;\n  try {\n    payload = JSON.parse(raw.toString('utf8'));\n  } catch {\n    return reject(400);\n  }\n  if (payload?.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) {\n    return reject(400);\n  }\n\n  const messages = new Map();\n  let invalidCount = 0;\n  for (const entry of payload.entry) {\n    if (!Array.isArray(entry?.changes)) {\n      invalidCount++;\n      continue;\n    }\n    for (const change of entry.changes) {\n      if (change?.field !== 'messages') continue;\n      const value = change.value;\n      if (!value || value.metadata?.phone_number_id !== phoneNumberId) continue;\n      if (value.messages === undefined) continue;\n      if (!Array.isArray(value.messages)) {\n        invalidCount++;\n        continue;\n      }\n      for (const message of value.messages) {\n        if (typeof message?.id !== 'string' || !/^wamid\\.[A-Za-z0-9_+=/-]{1,245}$/.test(message.id) ||\n            typeof message.from !== 'string' || !/^[1-9]\\d{7,14}$/.test(message.from) ||\n            typeof message.type !== 'string' ||\n            (message.type === 'text' && typeof message.text?.body !== 'string')) {\n          invalidCount++;\n          continue;\n        }\n        const eventKey = createHash('sha256').update(phoneNumberId + ':' + message.id).digest('hex');\n        if (messages.has(eventKey)) continue;\n        const rawText = message.type === 'text' ? message.text.body :\n          ['image', 'video', 'document'].includes(message.type) ? message[message.type]?.caption :\n            message.type === 'button' ? message.button?.text :\n              message.type === 'interactive'\n                ? message.interactive?.button_reply?.title ?? message.interactive?.list_reply?.title\n                : '';\n        const text = typeof rawText === 'string' ? rawText.trim() : '';\n        const triageText = text.replace(/\\bsmoke\\s+(?:alarm|detector)\\s+(?:(?:needs?|requires?)\\s+(?:a\\s+)?(?:new\\s+)?batter(?:y|ies)|battery\\s+(?:is\\s+)?low)\\b/gi, '');\n        messages.set(eventKey, {\n          eventKey, phone: '+' + message.from, text: text.slice(0, 4000),\n          emergency: emergencyPattern.test(triageText),\n          messageType: message.type === 'text' ? 'text' : 'other',\n        });\n      }\n    }\n  }\n  const batch = [...messages.values()].sort((a, b) => Number(b.emergency) - Number(a.emergency));\n  const status = invalidCount && !batch.length ? 400 : 200;\n  if (invalidCount) batch.push(quarantine(raw, 400, invalidCount));\n  return { json: { status, messages: batch } };\n}).call(this, $input.item, $env.WHATSAPP_APP_SECRET, $env.WHATSAPP_PHONE_NUMBER_ID, /\\b(?:fire|flames?|burning|smoke|sparks?|flood(?:s|ing|ed)?|carbon\\s+monoxide)\\b|\\bgas[\\s-]+(?:(?:is\\s+|has\\s+been\\s+)?leak(?:s|ing|ed)?|smells?|odou?r)\\b|\\b(?:leaking|leak\\s+of|(?:smell|odou?r)(?:s|ing)?(?:\\s+(?:like|of))?)\\s+(?:natural\\s+)?gas\\b|\\bgas(?:\\s+(?:line|pipe|stove|heater))?\\s+(?:(?:is|was)\\s+)?(?:leak(?:s|ing|ed)?|escaping)\\b|\\bleak(?:ing)?\\s+(?:in|from|at)\\s+(?:the\\s+|a\\s+|my\\s+)?gas\\s+(?:line|pipe|stove|heater)\\b|\\b(?:burst\\s+pipes?|pipes?\\s+(?:(?:has|have)\\s+)?(?:just\\s+)?burst)\\b|\\bpipes?\\s+(?:(?:is|are)\\s+)?(?:bursting|exploded)\\b|\\b(?:sparking\\s+outlets?|(?:outlets?|wiring)\\s+(?:(?:is|are)\\s+)?sparking)\\b|\\b(?:outlets?|wiring)\\s+(?:(?:is|are)\\s+)?smoking\\b|\\bco\\s+(?:alarm|detector|monitor)\\b|\\bwater(?:['’]s)?\\s+(?:is\\s+)?(?:pouring|gushing)\\b/i);"
+      },
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "id": "e3418def-2969-0a4f-39cf-57132929c481",
+      "name": "WhatsApp Events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "harborline-whatsapp",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "position": [
+        960,
+        0
+      ],
+      "webhookId": "e3418def-2969-0a4f-39cf-57132929c481"
+    },
+    {
+      "id": "b40276e2-bb8b-db1f-83ac-3f0971f0ffd0",
+      "name": "Has Items to Process",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.messages.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "id": "d3905551-6a6b-8e12-1413-de0fdf2e0164",
+      "name": "Return Intake Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.status === 200 ? \"OK\" : \"Rejected\" }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "id": "476f8aa2-4e83-9166-487f-87940ef7b751",
+      "name": "Split Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.first().json.messages.map(json => ({ json, pairedItem: { item: 0 } }));"
+      },
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "id": "4fae7464-7770-7453-b4b5-5c2103f6bd04",
+      "name": "Loop Messages",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "id": "e020cdab-d103-e17f-fdb0-c96b9767d7cc",
+      "name": "Summarize Batch Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const results = $input.all(); return [{ json: { failed: results.some(item => item.json.failed === true), alertFailed: results.some(item => item.json.alertFailed === true) } }];"
+      },
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "id": "c16bf391-b40f-6b03-7080-cbd9128a534e",
+      "name": "Alert Sink Exhausted",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.alertFailed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "id": "f2b67e4a-3478-f78a-a888-3b08107362be",
+      "name": "Raise Failed Alert",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "inbound_alert_sink_unavailable"
+      },
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "id": "41c15baa-5c0c-e5e0-4be8-b90ca588baa1",
+      "name": "Acknowledge Batch",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.failed ? \"Retry later\" : ($(\"Verify Raw Signature and Read Batch\").first().json.status === 200 ? \"OK\" : \"Rejected\") }}",
+        "options": {
+          "responseCode": "={{ $json.failed ? 500 : $(\"Verify Raw Signature and Read Batch\").first().json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "id": "0be16ff4-b0c6-be86-bd98-4dad1d1c37b0",
+      "name": "Is Quarantine Record",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ !!$json.batchKey }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1200,
+        200
+      ]
+    },
+    {
+      "id": "e7e8fcce-95e8-2d8e-a286-b3bfd94788b2",
+      "name": "Describe Intake Rejection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function prepareQuarantine(input) {\n  return { json: {\n    kind: 'intake_rejection', key: 'intake-' + input.batchKey, workflow: 'router',\n    status: input.intakeStatus, invalidCount: input.invalidCount,\n    alert: 'Inspect provider delivery metadata for rejected batch members or size limits.',\n  } };\n}).call(this, $json);"
+      },
+      "position": [
+        1440,
+        200
+      ]
+    },
+    {
+      "id": "5e202b20-068d-597a-bae8-c5d5dfb8b507",
+      "name": "Store Intake Rejection Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        1680,
+        200
+      ]
+    },
+    {
+      "id": "00b4bbb3-90e5-4dbb-136e-3fb5c55bcf8a",
+      "name": "Store Intake Rejection Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Describe Intake Rejection\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        0,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "fd727dbe-c2bd-7703-2aec-8fdecff21669",
+      "name": "Store Intake Rejection Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Describe Intake Rejection\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        240,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "e4a35365-c225-cece-ba14-76fb591f0ca5",
+      "name": "Store Intake Rejection Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Describe Intake Rejection\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        480,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "9703b75b-a400-99f1-f17b-8d62977df3a2",
+      "name": "Store Intake Rejection Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        720,
+        400
+      ]
+    },
+    {
+      "id": "19723bb8-1e65-3b05-6e44-18858ad7d465",
+      "name": "Store Intake Rejection Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        960,
+        400
+      ],
+      "webhookId": "19723bb8-1e65-3b05-6e44-18858ad7d465"
+    },
+    {
+      "id": "6665d4d5-052e-61f7-9868-9a97cd427792",
+      "name": "Store Intake Rejection Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1200,
+        400
+      ]
+    },
+    {
+      "id": "5ad36aa0-c3cb-0796-a2bd-5d7f91993bf6",
+      "name": "Store Intake Rejection Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        1440,
+        400
+      ],
+      "webhookId": "5ad36aa0-c3cb-0796-a2bd-5d7f91993bf6"
+    },
+    {
+      "id": "a00b13dc-285c-1547-47be-8b4367a85f88",
+      "name": "Return Quarantine Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function (result) {\n    const alertFailed = result.status < 200 || result.status >= 300;\n    return { json: { failed: alertFailed, alertFailed } };\n  }).call(this, $json);"
+      },
+      "position": [
+        1680,
+        400
+      ]
+    },
+    {
+      "id": "49270538-6106-bd5c-8851-8c0c63325ae8",
+      "name": "Build Message Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function prepareMessage(message) {\n  const { randomUUID } = require('crypto');\n  const text = message.text.toLowerCase();\n  let intent = 'general';\n  if (/\\b(invoice|billing|refund|payment)\\b/.test(text)) intent = 'billing';\n  if (/\\b(repair|leak|plumb\\w*|broken|maintenance|heating|air conditioning)\\b/.test(text)) {\n    intent = 'maintenance';\n  }\n  const priority = message.emergency ? 'urgent' : 'normal';\n  return { json: { ...message, leaseToken: randomUUID(), intent, priority } };\n}).call(this, $json);"
+      },
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "id": "b6c736ea-ef00-fd1d-32b3-7aefb1425c44",
+      "name": "Return Failed Item",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function () {\n    return { json: { failed: true } };\n  }).call(this);"
+      },
+      "position": [
+        240,
+        600
+      ]
+    },
+    {
+      "id": "8868e773-1640-dceb-ab5c-1dc939d88b5b",
+      "name": "Describe Item Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function prepareItemFailure(message, stage, status = null) {\n  return { json: {\n    kind: 'inbound_failure', key: 'inbound-' + message.eventKey + '-' + stage,\n    eventKey: message.eventKey, workflow: 'router', stage, status,\n    maskedPhone: '***' + message.phone.slice(-4),\n    alert: 'Check gateway availability and the event state before redelivery.',\n  } };\n}).call(this, $(\"Build Message Context\").item.json, $json.stage, $json.status);"
+      },
+      "position": [
+        480,
+        600
+      ]
+    },
+    {
+      "id": "bf5b0a1a-d2b6-283e-43b3-4e6eb89352c2",
+      "name": "Store Item Failure Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        720,
+        600
+      ]
+    },
+    {
+      "id": "2df0a00a-ea54-d4cd-6c7f-57b910a59032",
+      "name": "Store Item Failure Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Describe Item Failure\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "174cf805-9368-89ba-3ed1-cf151df743c3",
+      "name": "Store Item Failure Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Describe Item Failure\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "79c30b37-58e5-5eb7-34e0-26ceac831a50",
+      "name": "Store Item Failure Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Describe Item Failure\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1440,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "6c75d123-fe99-562b-d71b-22a771bcdbf0",
+      "name": "Store Item Failure Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1680,
+        600
+      ]
+    },
+    {
+      "id": "705e165e-e179-625b-c9f8-00c05c1c0eab",
+      "name": "Store Item Failure Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        0,
+        800
+      ],
+      "webhookId": "705e165e-e179-625b-c9f8-00c05c1c0eab"
+    },
+    {
+      "id": "3a2bcf32-968d-93fa-d60b-5de403262d1c",
+      "name": "Store Item Failure Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        240,
+        800
+      ]
+    },
+    {
+      "id": "81068afb-e639-5b51-816c-2efd80e5dca5",
+      "name": "Store Item Failure Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        480,
+        800
+      ],
+      "webhookId": "81068afb-e639-5b51-816c-2efd80e5dca5"
+    },
+    {
+      "id": "69d8c7e0-7487-79f7-d4da-887ed818b549",
+      "name": "Return Failed Item With Alert Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function (result) {\n    return { json: { failed: true, alertFailed: result.status < 200 || result.status >= 300 } };\n  }).call(this, $json);"
+      },
+      "position": [
+        720,
+        800
+      ]
+    },
+    {
+      "id": "f951671c-e36e-083e-3e7a-3694c990a8d9",
+      "name": "Claim Event Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        960,
+        800
+      ]
+    },
+    {
+      "id": "4076874f-2587-27d3-a0a2-f612daf99840",
+      "name": "Claim Event Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/events/claim\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Message Context\").item.json.eventKey, leaseToken: $(\"Build Message Context\").item.json.leaseToken }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        800
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "1579e8a0-b2b8-f33c-3774-7545460425da",
+      "name": "Check Lease",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function classifyClaim(result) {\n  if (result.status === 201 && result.body.state === 'claimed') {\n    const route = result.body.route ?? null;\n    if (route === null || route === 'crm') return { json: { state: 'claimed', route } };\n    if (route === 'handoff' && ['emergency', 'crm_failure'].includes(result.body.reason)) {\n      return { json: { state: 'claimed', route, reason: result.body.reason, status: result.body.failureStatus } };\n    }\n  }\n  if (result.status === 200 && result.body.state === 'complete') return { json: { state: 'complete' } };\n  if (result.status === 409 && result.body.state === 'busy') return { json: { state: 'busy' } };\n  return { json: { state: 'failed', status: result.status } };\n}).call(this, $json);"
+      },
+      "position": [
+        1440,
+        800
+      ]
+    },
+    {
+      "id": "b2bf2edc-8ad4-d51e-c160-60e082970ccd",
+      "name": "Lease Acquired",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.state === \"claimed\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1680,
+        800
+      ]
+    },
+    {
+      "id": "a83230d8-32e4-65bb-a2e0-78ef97a893cd",
+      "name": "Resume Committed Ticket",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.route === \"crm\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        1000
+      ]
+    },
+    {
+      "id": "8fdae87f-9625-520b-c0e7-e7dbbca86e47",
+      "name": "Resume Committed Handoff",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.route === \"handoff\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        240,
+        1000
+      ]
+    },
+    {
+      "id": "552a8cc9-b394-5356-7465-e68d4f1e427c",
+      "name": "Event Already Complete",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.state === \"complete\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        480,
+        1000
+      ]
+    },
+    {
+      "id": "5b92ce54-e40d-7f2e-5068-44a4d82ee2b9",
+      "name": "Lease Held by Another Run",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.state === \"busy\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        720,
+        1000
+      ]
+    },
+    {
+      "id": "345cb45e-ae4e-a20e-7066-a6e2142a523f",
+      "name": "Mark Failed Claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function failureStage(stage, status = null) {\n  return { json: { stage, status } };\n}).call(this, \"claim\", $json.status);"
+      },
+      "position": [
+        960,
+        1000
+      ]
+    },
+    {
+      "id": "f383cf47-ca7e-e209-4911-bbdf82761769",
+      "name": "Classifier Enabled",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $(\"Build Message Context\").item.json.priority !== \"urgent\" && $(\"Build Message Context\").item.json.text.length > 0 && !!$env.KIT_CLASSIFIER_URL }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1200,
+        1000
+      ]
+    },
+    {
+      "id": "25d0d679-b994-91cb-274a-d6f623fb6493",
+      "name": "Optional Intent Classifier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_CLASSIFIER_URL }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": []
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ text: $(\"Build Message Context\").item.json.text }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1440,
+        1000
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "e995d607-8fca-7e80-1db1-d5c1a2e4609c",
+      "name": "Resolve Intent and Priority",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function chooseTriage(message, classifier = {}) {\n  const body = classifier.body;\n  const valid = classifier.statusCode === 200 && ['maintenance', 'billing', 'general'].includes(body?.intent) &&\n    ['urgent', 'normal'].includes(body?.priority);\n  const intent = valid ? body.intent : message.intent;\n  const urgent = message.priority === 'urgent' || (valid && body.priority === 'urgent');\n  const priority = urgent ? 'urgent' : 'normal';\n  return { json: { intent, priority } };\n}).call(this, $(\"Build Message Context\").item.json, $json);"
+      },
+      "position": [
+        1680,
+        1000
+      ]
+    },
+    {
+      "id": "d116d066-ffdc-367e-126b-185e9e9e59e5",
+      "name": "Emergency",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.priority === \"urgent\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        1200
+      ]
+    },
+    {
+      "id": "179b7a50-ff18-7a56-ae93-e97c713d4476",
+      "name": "Upsert Contact Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        240,
+        1200
+      ]
+    },
+    {
+      "id": "8f1d5144-7d2f-14dc-c6f5-9ac663af8d9b",
+      "name": "Upsert Contact Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/contacts/upsert\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ phone: $(\"Build Message Context\").item.json.phone }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        480,
+        1200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "aaa06195-c20f-e8d4-6032-0b8b6690722b",
+      "name": "Upsert Contact Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/contacts/upsert\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ phone: $(\"Build Message Context\").item.json.phone }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        1200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "18b47086-b170-d6e9-1eb6-6df5a8354715",
+      "name": "Upsert Contact Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/contacts/upsert\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ phone: $(\"Build Message Context\").item.json.phone }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        1200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "f567c16d-1f0d-83d9-de71-4c1bc8dacca0",
+      "name": "Upsert Contact Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1200,
+        1200
+      ]
+    },
+    {
+      "id": "a85a44ec-b7be-e8aa-3496-26e2ba065823",
+      "name": "Upsert Contact Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        1440,
+        1200
+      ],
+      "webhookId": "a85a44ec-b7be-e8aa-3496-26e2ba065823"
+    },
+    {
+      "id": "78fb4d92-aa7e-6273-f5c3-8d9637ae7824",
+      "name": "Upsert Contact Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1680,
+        1200
+      ]
+    },
+    {
+      "id": "afd97a72-a0c2-c8f2-b034-fd186cba5796",
+      "name": "Upsert Contact Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        0,
+        1400
+      ],
+      "webhookId": "afd97a72-a0c2-c8f2-b034-fd186cba5796"
+    },
+    {
+      "id": "d38cb564-48e9-b0f7-193b-83547e07bcb4",
+      "name": "Contact Available",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.status >= 200 && $json.status < 300 && typeof $json.body.id === \"string\" && $json.body.id.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        240,
+        1400
+      ]
+    },
+    {
+      "id": "835ff42b-b3aa-8c83-1434-fa4e1e819031",
+      "name": "Create Ticket Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        480,
+        1400
+      ]
+    },
+    {
+      "id": "06408cc3-5224-50ef-091c-c913487ae340",
+      "name": "Create Ticket Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/tickets\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Message Context\").item.json.eventKey, contactId: $(\"Upsert Contact Result\").item.json.body.id, intent: $(\"Resolve Intent and Priority\").item.json.intent, messageType: $(\"Build Message Context\").item.json.messageType, text: $(\"Build Message Context\").item.json.text }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        1400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "7705d789-95ab-8e6b-fe7f-7a33aa68863d",
+      "name": "Create Ticket Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/tickets\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Message Context\").item.json.eventKey, contactId: $(\"Upsert Contact Result\").item.json.body.id, intent: $(\"Resolve Intent and Priority\").item.json.intent, messageType: $(\"Build Message Context\").item.json.messageType, text: $(\"Build Message Context\").item.json.text }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        1400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "fe6ef556-fb1b-732e-c17d-e7cf183c7b34",
+      "name": "Create Ticket Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/tickets\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Message Context\").item.json.eventKey, contactId: $(\"Upsert Contact Result\").item.json.body.id, intent: $(\"Resolve Intent and Priority\").item.json.intent, messageType: $(\"Build Message Context\").item.json.messageType, text: $(\"Build Message Context\").item.json.text }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        1400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "dead33bc-9167-4cb9-5a95-87cef9da8a85",
+      "name": "Create Ticket Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        1400
+      ]
+    },
+    {
+      "id": "7147a42c-43b6-79cf-b2af-4918487d8583",
+      "name": "Create Ticket Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        1680,
+        1400
+      ],
+      "webhookId": "7147a42c-43b6-79cf-b2af-4918487d8583"
+    },
+    {
+      "id": "212c2907-3836-f3c9-1332-cff746b34ea0",
+      "name": "Create Ticket Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        1600
+      ]
+    },
+    {
+      "id": "af9cb955-b0ef-c21b-9f9a-7ab031f2e96c",
+      "name": "Create Ticket Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        240,
+        1600
+      ],
+      "webhookId": "af9cb955-b0ef-c21b-9f9a-7ab031f2e96c"
+    },
+    {
+      "id": "46ca6554-7c1f-695d-95d7-ca4111f570bd",
+      "name": "Ticket Created",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.status >= 200 && $json.status < 300 && typeof $json.body.id === \"string\" && $json.body.id.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        480,
+        1600
+      ]
+    },
+    {
+      "id": "5191fd84-7ad7-8b7a-b2ad-012cd38ba2c6",
+      "name": "Prepare Emergency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function buildHandoffInput(message, reason, failureStatus) {\n  return { json: { eventKey: message.eventKey, phone: message.phone, text: message.text, reason, failureStatus } };\n}).call(this, $(\"Build Message Context\").item.json, \"emergency\", null);"
+      },
+      "position": [
+        720,
+        1600
+      ]
+    },
+    {
+      "id": "22c7c66e-cb2c-6430-96e2-8eba91ee59ba",
+      "name": "Prepare CRM Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function buildHandoffInput(message, reason, failureStatus) {\n  return { json: { eventKey: message.eventKey, phone: message.phone, text: message.text, reason, failureStatus } };\n}).call(this, $(\"Build Message Context\").item.json, \"crm_failure\", $json.status);"
+      },
+      "position": [
+        960,
+        1600
+      ]
+    },
+    {
+      "id": "a4e7cbf3-5d6a-169e-e9cb-3c956496f426",
+      "name": "Restore Handoff Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function buildHandoffInput(message, reason, failureStatus) {\n  return { json: { eventKey: message.eventKey, phone: message.phone, text: message.text, reason, failureStatus } };\n}).call(this, $(\"Build Message Context\").item.json, $json.reason, $json.status);"
+      },
+      "position": [
+        1200,
+        1600
+      ]
+    },
+    {
+      "id": "ca168a67-d854-2f0e-9393-c4b411182987",
+      "name": "Call Human Handoff",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "={{ $env.HANDOFF_WORKFLOW_ID }}",
+          "mode": "id"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "position": [
+        1440,
+        1600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fb4fad50-29af-4452-4c30-9b44bf66164e",
+      "name": "Complete Event Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        1680,
+        1600
+      ]
+    },
+    {
+      "id": "d41dfb92-b871-c50b-d967-02725d665190",
+      "name": "Complete Event Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/events/complete\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Message Context\").item.json.eventKey, leaseToken: $(\"Build Message Context\").item.json.leaseToken }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        0,
+        1800
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "24a8f477-a8f2-cb5d-8d4b-8c1dcb7f8acb",
+      "name": "Complete Event Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/events/complete\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Message Context\").item.json.eventKey, leaseToken: $(\"Build Message Context\").item.json.leaseToken }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        240,
+        1800
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "16118366-1f87-6a10-c938-dbb7fc037bad",
+      "name": "Complete Event Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        480,
+        1800
+      ]
+    },
+    {
+      "id": "7c4924dd-a4e1-5bf1-b9b1-7930b1dee974",
+      "name": "Complete Event Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        720,
+        1800
+      ],
+      "webhookId": "7c4924dd-a4e1-5bf1-b9b1-7930b1dee974"
+    },
+    {
+      "id": "32cd95ee-ff42-ad2b-10cf-447e08041ca2",
+      "name": "Handoff Accepted",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.accepted === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        960,
+        1800
+      ]
+    },
+    {
+      "id": "c03257a3-ccda-7d91-0c73-04accfae1972",
+      "name": "Mark Failed Handoff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function failureStage(stage, status = null) {\n  return { json: { stage, status } };\n}).call(this, \"handoff\");"
+      },
+      "position": [
+        1200,
+        1800
+      ]
+    },
+    {
+      "id": "b172eb5a-0b9a-572e-67e0-13d5fc5f52bc",
+      "name": "Event Completed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.status >= 200 && $json.status < 300 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        1800
+      ]
+    },
+    {
+      "id": "132dc64a-d5cb-2f4a-26a6-0dd21dfd580c",
+      "name": "Mark Failed Completion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function failureStage(stage, status = null) {\n  return { json: { stage, status } };\n}).call(this, \"completion\", $json.status);"
+      },
+      "position": [
+        1680,
+        1800
+      ]
+    }
+  ],
+  "connections": {
+    "WhatsApp Challenge": {
+      "main": [
+        [
+          {
+            "node": "Check Subscription",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Subscription": {
+      "main": [
+        [
+          {
+            "node": "Return Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp Events": {
+      "main": [
+        [
+          {
+            "node": "Verify Raw Signature and Read Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Raw Signature and Read Batch": {
+      "main": [
+        [
+          {
+            "node": "Has Items to Process",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Items to Process": {
+      "main": [
+        [
+          {
+            "node": "Split Messages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Intake Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Messages": {
+      "main": [
+        [
+          {
+            "node": "Loop Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Messages": {
+      "main": [
+        [
+          {
+            "node": "Summarize Batch Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is Quarantine Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Batch Results": {
+      "main": [
+        [
+          {
+            "node": "Alert Sink Exhausted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Sink Exhausted": {
+      "main": [
+        [
+          {
+            "node": "Raise Failed Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Quarantine Record": {
+      "main": [
+        [
+          {
+            "node": "Describe Intake Rejection",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Message Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Intake Rejection Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Intake Rejection Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe Intake Rejection": {
+      "main": [
+        [
+          {
+            "node": "Store Intake Rejection Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Intake Rejection Result": {
+      "main": [
+        [
+          {
+            "node": "Return Quarantine Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Quarantine Result": {
+      "main": [
+        [
+          {
+            "node": "Loop Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Item Failure Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Item Failure Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe Item Failure": {
+      "main": [
+        [
+          {
+            "node": "Store Item Failure Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Item Failure Result": {
+      "main": [
+        [
+          {
+            "node": "Return Failed Item With Alert Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Failed Item With Alert Status": {
+      "main": [
+        [
+          {
+            "node": "Loop Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Failed Item": {
+      "main": [
+        [
+          {
+            "node": "Loop Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Event Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Claim Event Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Message Context": {
+      "main": [
+        [
+          {
+            "node": "Claim Event Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Event Result": {
+      "main": [
+        [
+          {
+            "node": "Check Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Lease": {
+      "main": [
+        [
+          {
+            "node": "Lease Acquired",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lease Acquired": {
+      "main": [
+        [
+          {
+            "node": "Resume Committed Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Event Already Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resume Committed Ticket": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resume Committed Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event Already Complete": {
+      "main": [
+        [
+          {
+            "node": "Loop Messages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lease Held by Another Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lease Held by Another Run": {
+      "main": [
+        [
+          {
+            "node": "Return Failed Item",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed Claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed Claim": {
+      "main": [
+        [
+          {
+            "node": "Describe Item Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resume Committed Handoff": {
+      "main": [
+        [
+          {
+            "node": "Restore Handoff Route",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classifier Enabled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classifier Enabled": {
+      "main": [
+        [
+          {
+            "node": "Optional Intent Classifier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve Intent and Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Optional Intent Classifier": {
+      "main": [
+        [
+          {
+            "node": "Resolve Intent and Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Intent and Priority": {
+      "main": [
+        [
+          {
+            "node": "Emergency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert Contact Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert Contact Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contact Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emergency": {
+      "main": [
+        [
+          {
+            "node": "Prepare Emergency",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert Contact Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contact Result": {
+      "main": [
+        [
+          {
+            "node": "Contact Available",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Ticket Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Ticket Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contact Available": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare CRM Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket Result": {
+      "main": [
+        [
+          {
+            "node": "Ticket Created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ticket Created": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare CRM Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Emergency": {
+      "main": [
+        [
+          {
+            "node": "Call Human Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare CRM Fallback": {
+      "main": [
+        [
+          {
+            "node": "Call Human Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Handoff Route": {
+      "main": [
+        [
+          {
+            "node": "Call Human Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Event Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Event Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete Event Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Event Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Event Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Human Handoff": {
+      "main": [
+        [
+          {
+            "node": "Handoff Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handoff Accepted": {
+      "main": [
+        [
+          {
+            "node": "Complete Event Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed Handoff": {
+      "main": [
+        [
+          {
+            "node": "Describe Item Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Event Result": {
+      "main": [
+        [
+          {
+            "node": "Event Completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event Completed": {
+      "main": [
+        [
+          {
+            "node": "Loop Messages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed Completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed Completion": {
+      "main": [
+        [
+          {
+            "node": "Describe Item Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "errorWorkflow": "HarborlineErrors"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": []
+}

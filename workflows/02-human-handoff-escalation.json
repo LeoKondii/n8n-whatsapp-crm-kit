@@ -1,0 +1,1840 @@
+{
+  "id": "HarborlineHumans",
+  "name": "Harborline | Human Handoff",
+  "active": false,
+  "nodes": [
+    {
+      "id": "ecf31ea4-485e-61e8-6c54-bf9cc05efffb",
+      "name": "Receive Handoff",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "e600a587-f5fd-ffe6-9382-e5bc83c140b6",
+      "name": "Build Handoff Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function prepareHandoff(input) {\n  if (typeof input.eventKey !== 'string' || !/^[0-9a-f]{64}$/.test(input.eventKey) ||\n      typeof input.phone !== 'string' || !/^\\+[1-9]\\d{7,14}$/.test(input.phone) ||\n      !['emergency', 'crm_failure'].includes(input.reason)) {\n    throw new Error('invalid_handoff_input');\n  }\n  const status = Number.isInteger(input.failureStatus) &&\n    input.failureStatus >= 100 && input.failureStatus <= 599 ? input.failureStatus : 0;\n  const priority = input.reason === 'emergency' ? 'urgent' : 'high';\n  const maskedPhone = '***' + input.phone.slice(-4);\n  return {\n    json: {\n      eventKey: input.eventKey, priority, phone: input.phone, maskedPhone,\n      noticeToken: require('crypto').randomUUID(),\n      reason: input.reason, text: typeof input.text === 'string' ? input.text.slice(0, 4000) : '',\n      failureStatus: input.reason === 'crm_failure' ? status : null,\n      customerReply: priority === 'urgent'\n        ? 'Your report has been flagged for our team. If anyone is in immediate danger, leave the area if safe and call 911. Do not wait for a WhatsApp reply.'\n        : 'Our team will follow up on your message. Thank you for your patience.',\n    },\n  };\n}).call(this, $json);"
+      },
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "id": "0c0b6802-ce00-054a-5585-d21455a088fc",
+      "name": "Store Handoff Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "591b013f-eeac-b765-eebf-db66aeab1c2d",
+      "name": "Store Handoff Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, priority: $(\"Build Handoff Record\").item.json.priority, reason: $(\"Build Handoff Record\").item.json.reason, failureStatus: $(\"Build Handoff Record\").item.json.failureStatus, maskedPhone: $(\"Build Handoff Record\").item.json.maskedPhone, privateContact: { phone: $(\"Build Handoff Record\").item.json.phone, text: $(\"Build Handoff Record\").item.json.text } }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "e7c5ea65-91cd-0987-ba50-3859d8d52634",
+      "name": "Store Handoff Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, priority: $(\"Build Handoff Record\").item.json.priority, reason: $(\"Build Handoff Record\").item.json.reason, failureStatus: $(\"Build Handoff Record\").item.json.failureStatus, maskedPhone: $(\"Build Handoff Record\").item.json.maskedPhone, privateContact: { phone: $(\"Build Handoff Record\").item.json.phone, text: $(\"Build Handoff Record\").item.json.text } }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "88cf6b8c-3695-0689-f6f4-3f2bf74f8bb8",
+      "name": "Store Handoff Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, priority: $(\"Build Handoff Record\").item.json.priority, reason: $(\"Build Handoff Record\").item.json.reason, failureStatus: $(\"Build Handoff Record\").item.json.failureStatus, maskedPhone: $(\"Build Handoff Record\").item.json.maskedPhone, privateContact: { phone: $(\"Build Handoff Record\").item.json.phone, text: $(\"Build Handoff Record\").item.json.text } }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "17ec9804-5b94-784d-e095-8c44512c1414",
+      "name": "Store Handoff Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "id": "1541e7cd-8b65-9c24-f0a7-81a67030073e",
+      "name": "Store Handoff Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        1680,
+        0
+      ],
+      "webhookId": "1541e7cd-8b65-9c24-f0a7-81a67030073e"
+    },
+    {
+      "id": "15c83f4c-1a2f-c8b0-afd5-744b1772c1c7",
+      "name": "Store Handoff Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "id": "5d50a05d-3105-1e3a-3dd0-a109f5386dab",
+      "name": "Store Handoff Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        240,
+        200
+      ],
+      "webhookId": "5d50a05d-3105-1e3a-3dd0-a109f5386dab"
+    },
+    {
+      "id": "d68b4d65-0446-1ce9-fde2-26d2ae31e44e",
+      "name": "Check Handoff Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function (result) {\n    if (result.status < 200 || result.status >= 300 || !['crm', 'handoff'].includes(result.body.route)) {\n      throw new Error('handoff_store_unavailable');\n    }\n    return { json: { route: result.body.route } };\n  }).call(this, $json);"
+      },
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "id": "852fab35-98be-4861-eee2-2d4a36860973",
+      "name": "Return Accepted Handoff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function accepted() {\n  return { json: { accepted: true } };\n}).call(this);"
+      },
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "id": "f048ae11-d704-069f-6c78-ff5c459c22fd",
+      "name": "Ticket Already Exists",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.route === \"crm\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "id": "c52d6d1b-a256-722b-ce61-2a5897495a46",
+      "name": "Reserve Acknowledgment Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        1200,
+        200
+      ]
+    },
+    {
+      "id": "a4ea3b8f-95ae-3dc4-f619-e6ec84962bcf",
+      "name": "Reserve Acknowledgment Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs/notice\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, noticeToken: $(\"Build Handoff Record\").item.json.noticeToken }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1440,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "4bbbaa8f-3c7c-909d-a00c-07e159a76b0e",
+      "name": "Reserve Acknowledgment Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs/notice\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, noticeToken: $(\"Build Handoff Record\").item.json.noticeToken }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "78e7e31e-53ce-2688-3ded-d4d195153c85",
+      "name": "Reserve Acknowledgment Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs/notice\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, noticeToken: $(\"Build Handoff Record\").item.json.noticeToken }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        0,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "f58a344d-f4b2-4bd2-4203-3e05d60ad721",
+      "name": "Reserve Acknowledgment Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        240,
+        400
+      ]
+    },
+    {
+      "id": "f7e8bc96-9b35-a113-b534-da13b0a6c163",
+      "name": "Reserve Acknowledgment Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        480,
+        400
+      ],
+      "webhookId": "f7e8bc96-9b35-a113-b534-da13b0a6c163"
+    },
+    {
+      "id": "b3678f56-3897-9bf3-faae-54657c0a0a09",
+      "name": "Reserve Acknowledgment Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        720,
+        400
+      ]
+    },
+    {
+      "id": "33864e72-00cf-aea2-14bb-f9500148b905",
+      "name": "Reserve Acknowledgment Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        960,
+        400
+      ],
+      "webhookId": "33864e72-00cf-aea2-14bb-f9500148b905"
+    },
+    {
+      "id": "c5d6e1c0-49c5-2f3d-4295-5f120cb3893e",
+      "name": "Check Acknowledgment Reservation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function checkNoticeReservation(result) {\n  const { failedStatus, outcome } = result.body;\n  const failureCode = Number.isInteger(failedStatus) && failedStatus >= 300 && failedStatus <= 599;\n  const valid = outcome === 'failed' ? failureCode :\n    ['reserved', 'sent', 'unknown'].includes(outcome) && failedStatus === null;\n  if (result.status < 200 || result.status >= 300 || !valid) {\n    throw new Error('notification_reservation_unavailable');\n  }\n  return { json: { outcome, failedStatus } };\n}).call(this, $json);"
+      },
+      "position": [
+        1200,
+        400
+      ]
+    },
+    {
+      "id": "0058cacb-3547-cad6-9eb3-5294a510e885",
+      "name": "Acknowledgment Reserved Here",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.outcome === \"reserved\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        400
+      ]
+    },
+    {
+      "id": "a4f4df7e-0cd9-c411-cbac-c4621f8d07a1",
+      "name": "Send WhatsApp Acknowledgment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WHATSAPP_GRAPH_BASE_URL + \"/\" + $env.WHATSAPP_GRAPH_VERSION + \"/\" + $env.WHATSAPP_PHONE_NUMBER_ID + \"/messages\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.WHATSAPP_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ messaging_product: \"whatsapp\", to: $(\"Build Handoff Record\").item.json.phone.slice(1), type: \"text\", text: { body: $(\"Build Handoff Record\").item.json.customerReply } }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "7dac3495-1ca8-2ef6-2586-0b8bbe3c3664",
+      "name": "Delivery Needs Review",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.outcome !== \"sent\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        600
+      ]
+    },
+    {
+      "id": "0f238d04-f85a-cd7a-0a2c-20be306c49c7",
+      "name": "Capture Notification Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function (result) {\n    const code = Number(result.statusCode);\n    if (code >= 200 && code < 300) return { json: { outcome: 'sent', failedStatus: null } };\n    if (Number.isInteger(code) && code >= 300 && code <= 599) {\n      return { json: { outcome: 'failed', failedStatus: code } };\n    }\n    return { json: { outcome: 'unknown', failedStatus: null } };\n  }).call(this, $json);"
+      },
+      "position": [
+        240,
+        600
+      ]
+    },
+    {
+      "id": "2b87f45a-40e8-ae06-1e94-1158f5370b2e",
+      "name": "Persist Notification Outcome Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        480,
+        600
+      ]
+    },
+    {
+      "id": "7542101a-4790-eaa3-9680-e84a79c37e6f",
+      "name": "Persist Notification Outcome Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs/notice-outcome\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, noticeToken: $(\"Build Handoff Record\").item.json.noticeToken, status: $(\"Capture Notification Outcome\").item.json.failedStatus, outcome: $(\"Capture Notification Outcome\").item.json.outcome }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "c51a300d-5f5f-1f85-0093-0543e76be715",
+      "name": "Persist Notification Outcome Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs/notice-outcome\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, noticeToken: $(\"Build Handoff Record\").item.json.noticeToken, status: $(\"Capture Notification Outcome\").item.json.failedStatus, outcome: $(\"Capture Notification Outcome\").item.json.outcome }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "7a300840-9008-4c7d-0043-987fc676f062",
+      "name": "Persist Notification Outcome Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/handoffs/notice-outcome\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ ({ eventKey: $(\"Build Handoff Record\").item.json.eventKey, noticeToken: $(\"Build Handoff Record\").item.json.noticeToken, status: $(\"Capture Notification Outcome\").item.json.failedStatus, outcome: $(\"Capture Notification Outcome\").item.json.outcome }) }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "be79d65a-2a0b-1f89-c0f7-d42a248da9be",
+      "name": "Persist Notification Outcome Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        600
+      ]
+    },
+    {
+      "id": "c5b5391f-b79d-3133-1de2-06790c508fbd",
+      "name": "Persist Notification Outcome Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        1680,
+        600
+      ],
+      "webhookId": "c5b5391f-b79d-3133-1de2-06790c508fbd"
+    },
+    {
+      "id": "ad7cd531-ccd1-130c-fa92-6a5b8ebd5cac",
+      "name": "Persist Notification Outcome Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        800
+      ]
+    },
+    {
+      "id": "720b44a2-c91a-9d22-c415-4333590a223c",
+      "name": "Persist Notification Outcome Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        240,
+        800
+      ],
+      "webhookId": "720b44a2-c91a-9d22-c415-4333590a223c"
+    },
+    {
+      "id": "c74be9e8-2a3c-34e8-91b8-66cba422bb8c",
+      "name": "Check Persisted Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function (result, failure) {\n    if (result.status < 200 || result.status >= 300) throw new Error('notification_outcome_unavailable');\n    return { json: failure };\n  }).call(this, $json, $(\"Capture Notification Outcome\").item.json);"
+      },
+      "position": [
+        480,
+        800
+      ]
+    },
+    {
+      "id": "dae23cdf-5636-8e0e-e791-bbcef78b0419",
+      "name": "Prepare Notification DLQ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function noticeFailure(handoff, delivery) {\n  return { json: {\n    kind: 'notification_failure', key: 'notification-' + handoff.eventKey,\n    eventKey: handoff.eventKey, maskedPhone: handoff.maskedPhone,\n    delivery: delivery.outcome, status: delivery.failedStatus,\n    alert: 'Verify delivery before sending any follow-up.',\n  } };\n}).call(this, $(\"Build Handoff Record\").item.json, $json);"
+      },
+      "position": [
+        720,
+        800
+      ]
+    },
+    {
+      "id": "3b97e248-028e-ef47-9311-18e8630974b9",
+      "name": "Store Notification Failure Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        960,
+        800
+      ]
+    },
+    {
+      "id": "9179d1e0-619c-f9b7-b404-c039993b9dc5",
+      "name": "Store Notification Failure Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Prepare Notification DLQ\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        800
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "1289303c-13f2-1f5b-f8b5-dbf51323abd2",
+      "name": "Store Notification Failure Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Prepare Notification DLQ\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1440,
+        800
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "be309ab9-0ec5-cbad-8c51-877b8fd2fee5",
+      "name": "Store Notification Failure Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Prepare Notification DLQ\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        800
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "a78d8917-c1b7-c126-cfb5-7655a583ba66",
+      "name": "Store Notification Failure Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        1000
+      ]
+    },
+    {
+      "id": "af90ea17-958e-2862-f257-67eab7af62fe",
+      "name": "Store Notification Failure Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        240,
+        1000
+      ],
+      "webhookId": "af90ea17-958e-2862-f257-67eab7af62fe"
+    },
+    {
+      "id": "427375dd-8b82-5e77-3111-afe30011a472",
+      "name": "Store Notification Failure Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        480,
+        1000
+      ]
+    },
+    {
+      "id": "e17d2653-183b-3798-67dd-1e01a2f568bc",
+      "name": "Store Notification Failure Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        720,
+        1000
+      ],
+      "webhookId": "e17d2653-183b-3798-67dd-1e01a2f568bc"
+    },
+    {
+      "id": "007fb829-c603-7e73-eb10-62177c995cc2",
+      "name": "Verify Notification Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function requireStored(result, label) {\n  if (result.status < 200 || result.status >= 300) throw new Error(label);\n  return { json: { accepted: true } };\n}).call(this, $json, \"notification_dlq_unavailable\");"
+      },
+      "position": [
+        960,
+        1000
+      ]
+    }
+  ],
+  "connections": {
+    "Receive Handoff": {
+      "main": [
+        [
+          {
+            "node": "Build Handoff Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Handoff Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Handoff Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Handoff Record": {
+      "main": [
+        [
+          {
+            "node": "Store Handoff Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Handoff Result": {
+      "main": [
+        [
+          {
+            "node": "Check Handoff Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Handoff Record": {
+      "main": [
+        [
+          {
+            "node": "Ticket Already Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ticket Already Exists": {
+      "main": [
+        [
+          {
+            "node": "Return Accepted Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reserve Acknowledgment Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reserve Acknowledgment Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reserve Acknowledgment Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Reserve Acknowledgment Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve Acknowledgment Result": {
+      "main": [
+        [
+          {
+            "node": "Check Acknowledgment Reservation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Acknowledgment Reservation": {
+      "main": [
+        [
+          {
+            "node": "Acknowledgment Reserved Here",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledgment Reserved Here": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Acknowledgment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Delivery Needs Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delivery Needs Review": {
+      "main": [
+        [
+          {
+            "node": "Prepare Notification DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Accepted Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Acknowledgment": {
+      "main": [
+        [
+          {
+            "node": "Capture Notification Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Persist Notification Outcome Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Persist Notification Outcome Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Notification Outcome": {
+      "main": [
+        [
+          {
+            "node": "Persist Notification Outcome Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Notification Outcome Result": {
+      "main": [
+        [
+          {
+            "node": "Check Persisted Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Persisted Outcome": {
+      "main": [
+        [
+          {
+            "node": "Delivery Needs Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Notification Failure Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Notification Failure Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Notification DLQ": {
+      "main": [
+        [
+          {
+            "node": "Store Notification Failure Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Notification Failure Result": {
+      "main": [
+        [
+          {
+            "node": "Verify Notification Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "errorWorkflow": "HarborlineErrors"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": []
+}

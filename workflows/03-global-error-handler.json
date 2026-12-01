@@ -1,0 +1,433 @@
+{
+  "id": "HarborlineErrors",
+  "name": "Harborline | Global Error Handler",
+  "active": false,
+  "nodes": [
+    {
+      "id": "f005a809-4472-c6e0-e6f9-954453dd915b",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "9b30ff5f-04b8-3839-9e63-90cad5b1aa5e",
+      "name": "Build Safe Error Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function globalError(input, executionId, knownWorkflows) {\n  const error = input.execution?.error ?? input.trigger?.error ?? {};\n  const rawStatus = Number(error.httpCode ?? error.statusCode ?? error.response?.statusCode);\n  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : null;\n  const knownTransient = new Set([\n    'event_claim_unavailable', 'event_complete_unavailable',\n    'handoff_store_unavailable', 'notification_reservation_unavailable',\n    'notification_outcome_unavailable', 'notification_dlq_unavailable',\n    'inbound_alert_sink_unavailable',\n  ]);\n  const errorLabel = typeof error.message === 'string' ? error.message.split(' [line ', 1)[0] : '';\n  const transient = [408, 429, 500, 502, 503, 504].includes(status) ||\n    ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED'].includes(error.code) ||\n    knownTransient.has(errorLabel);\n  const candidate = String(input.execution?.id ?? '');\n  const safeId = /^[0-9]{1,32}$/.test(candidate) ? candidate : null;\n  const handlerId = /^[0-9]{1,32}$/.test(String(executionId))\n    ? String(executionId) : require('crypto').randomUUID();\n  const known = knownWorkflows.find((workflow) => workflow.name === input.workflow?.name);\n  const node = input.execution?.lastNodeExecuted ?? error.node?.name;\n  return {\n    json: {\n      kind: 'workflow_error', key: safeId ? 'execution-' + safeId : 'trigger-' + handlerId,\n      executionRef: safeId, workflow: known?.label ?? 'unknown',\n      node: known?.nodes.includes(node) ? node : null,\n      classification: transient ? 'transient' : 'permanent_or_unknown',\n      status, alert: 'Check this workflow and node in the runbook or monitored n8n error metadata.',\n    },\n  };\n}).call(this, $json, $execution.id, [{\"name\":\"Harborline | WhatsApp Inbound to CRM\",\"label\":\"router\",\"nodes\":[\"Check Subscription\",\"WhatsApp Challenge\",\"Return Challenge\",\"Verify Raw Signature and Read Batch\",\"WhatsApp Events\",\"Has Items to Process\",\"Return Intake Status\",\"Split Messages\",\"Loop Messages\",\"Summarize Batch Results\",\"Alert Sink Exhausted\",\"Raise Failed Alert\",\"Acknowledge Batch\",\"Is Quarantine Record\",\"Describe Intake Rejection\",\"Store Intake Rejection Result\",\"Store Intake Rejection Attempt 1\",\"Store Intake Rejection Attempt 2\",\"Store Intake Rejection Attempt 3\",\"Store Intake Rejection Retry 1\",\"Store Intake Rejection Backoff 1\",\"Store Intake Rejection Retry 2\",\"Store Intake Rejection Backoff 2\",\"Return Quarantine Result\",\"Build Message Context\",\"Return Failed Item\",\"Describe Item Failure\",\"Store Item Failure Result\",\"Store Item Failure Attempt 1\",\"Store Item Failure Attempt 2\",\"Store Item Failure Attempt 3\",\"Store Item Failure Retry 1\",\"Store Item Failure Backoff 1\",\"Store Item Failure Retry 2\",\"Store Item Failure Backoff 2\",\"Return Failed Item With Alert Status\",\"Claim Event Result\",\"Claim Event Attempt 1\",\"Check Lease\",\"Lease Acquired\",\"Resume Committed Ticket\",\"Resume Committed Handoff\",\"Event Already Complete\",\"Lease Held by Another Run\",\"Mark Failed Claim\",\"Classifier Enabled\",\"Optional Intent Classifier\",\"Resolve Intent and Priority\",\"Emergency\",\"Upsert Contact Result\",\"Upsert Contact Attempt 1\",\"Upsert Contact Attempt 2\",\"Upsert Contact Attempt 3\",\"Upsert Contact Retry 1\",\"Upsert Contact Backoff 1\",\"Upsert Contact Retry 2\",\"Upsert Contact Backoff 2\",\"Contact Available\",\"Create Ticket Result\",\"Create Ticket Attempt 1\",\"Create Ticket Attempt 2\",\"Create Ticket Attempt 3\",\"Create Ticket Retry 1\",\"Create Ticket Backoff 1\",\"Create Ticket Retry 2\",\"Create Ticket Backoff 2\",\"Ticket Created\",\"Prepare Emergency\",\"Prepare CRM Fallback\",\"Restore Handoff Route\",\"Call Human Handoff\",\"Complete Event Result\",\"Complete Event Attempt 1\",\"Complete Event Attempt 2\",\"Complete Event Retry 1\",\"Complete Event Backoff 1\",\"Handoff Accepted\",\"Mark Failed Handoff\",\"Event Completed\",\"Mark Failed Completion\"]},{\"name\":\"Harborline | Human Handoff\",\"label\":\"handoff\",\"nodes\":[\"Receive Handoff\",\"Build Handoff Record\",\"Store Handoff Result\",\"Store Handoff Attempt 1\",\"Store Handoff Attempt 2\",\"Store Handoff Attempt 3\",\"Store Handoff Retry 1\",\"Store Handoff Backoff 1\",\"Store Handoff Retry 2\",\"Store Handoff Backoff 2\",\"Check Handoff Record\",\"Return Accepted Handoff\",\"Ticket Already Exists\",\"Reserve Acknowledgment Result\",\"Reserve Acknowledgment Attempt 1\",\"Reserve Acknowledgment Attempt 2\",\"Reserve Acknowledgment Attempt 3\",\"Reserve Acknowledgment Retry 1\",\"Reserve Acknowledgment Backoff 1\",\"Reserve Acknowledgment Retry 2\",\"Reserve Acknowledgment Backoff 2\",\"Check Acknowledgment Reservation\",\"Acknowledgment Reserved Here\",\"Send WhatsApp Acknowledgment\",\"Delivery Needs Review\",\"Capture Notification Outcome\",\"Persist Notification Outcome Result\",\"Persist Notification Outcome Attempt 1\",\"Persist Notification Outcome Attempt 2\",\"Persist Notification Outcome Attempt 3\",\"Persist Notification Outcome Retry 1\",\"Persist Notification Outcome Backoff 1\",\"Persist Notification Outcome Retry 2\",\"Persist Notification Outcome Backoff 2\",\"Check Persisted Outcome\",\"Prepare Notification DLQ\",\"Store Notification Failure Result\",\"Store Notification Failure Attempt 1\",\"Store Notification Failure Attempt 2\",\"Store Notification Failure Attempt 3\",\"Store Notification Failure Retry 1\",\"Store Notification Failure Backoff 1\",\"Store Notification Failure Retry 2\",\"Store Notification Failure Backoff 2\",\"Verify Notification Record\"]}]);"
+      },
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "id": "92c2d3be-21e5-a594-bb3c-cd824ec36a25",
+      "name": "Write Error and Alert Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function summarizeHttp(input) {\n  const status = Number(input.statusCode) || 0;\n  const body = typeof input.body === 'object' && input.body !== null ? input.body : {};\n  return { json: { status, body } };\n}).call(this, $json);"
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "6e5a112b-ec56-b7e6-6cd1-3d9b869ffb67",
+      "name": "Write Error and Alert Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Build Safe Error Record\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "31c9f6f8-2818-e45a-1b62-26adb38588a8",
+      "name": "Write Error and Alert Attempt 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Build Safe Error Record\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "1f190d2d-b609-4216-7251-bc923c6bd9fb",
+      "name": "Write Error and Alert Attempt 3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.KIT_GATEWAY_URL + \"/dead-letter\" }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.KIT_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Build Safe Error Record\").item.json }}",
+        "options": {
+          "timeout": "={{ Number($env.KIT_TIMEOUT_MS || 1500) }}",
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "6ba68e72-944a-63ca-76c8-e5c2102729d1",
+      "name": "Write Error and Alert Retry 1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "id": "986f4fcf-6edd-c43c-fb4c-56dd571a90b1",
+      "name": "Write Error and Alert Backoff 1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(1, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        1680,
+        0
+      ],
+      "webhookId": "986f4fcf-6edd-c43c-fb4c-56dd571a90b1"
+    },
+    {
+      "id": "e5ef568a-f3bd-b5e3-3919-61bd9f22186b",
+      "name": "Write Error and Alert Retry 2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "condition",
+              "leftValue": "={{ $json.statusCode === undefined || [408, 429, 500, 502, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "id": "4c94017b-427f-f291-2203-4c0f07d6e070",
+      "name": "Write Error and Alert Backoff 2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "unit": "seconds",
+        "amount": "={{ Math.max(2, Math.min(5, Number($json.headers?.[\"retry-after\"]) || 0)) }}"
+      },
+      "position": [
+        240,
+        200
+      ],
+      "webhookId": "4c94017b-427f-f291-2203-4c0f07d6e070"
+    },
+    {
+      "id": "7da170d7-2667-2730-be13-e3e5bd5038e7",
+      "name": "Verify Dead Letter Write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return await (function requireStored(result, label) {\n  if (result.status < 200 || result.status >= 300) throw new Error(label);\n  return { json: { accepted: true } };\n}).call(this, $json, \"error_sink_unavailable\");"
+      },
+      "position": [
+        480,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Build Safe Error Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Retry 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Retry 1": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Backoff 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write Error and Alert Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Backoff 1": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Attempt 2": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Retry 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Retry 2": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Backoff 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write Error and Alert Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Backoff 2": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Attempt 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Attempt 3": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Safe Error Record": {
+      "main": [
+        [
+          {
+            "node": "Write Error and Alert Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error and Alert Result": {
+      "main": [
+        [
+          {
+            "node": "Verify Dead Letter Write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": []
+}

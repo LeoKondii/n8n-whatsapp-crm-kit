@@ -1,0 +1,12 @@
+{
+  "name": "n8n-whatsapp-crm-kit",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "build:workflows": "node scripts/build-workflows.js",
+    "validate": "node scripts/validate-workflows.js",
+    "simulate": "node scripts/simulate-e2e.js",
+    "test": "node --test"
+  }
+}
